@@ -72,6 +72,37 @@ reply = "Sent the confirmation to <EMAIL_1>."   # what the LLM wrote
 restore(reply, result.mapping)                 # 'Sent the confirmation to jane.doe@example.com.'
 ```
 
+## Audit log (optional)
+
+Off by default. With `audit=True`, `mask()` logs the time and how many of each kind were masked, using
+Python's standard `logging`. It never logs the personal data, the mapping or the text.
+
+```python
+import logging
+
+logging.basicConfig(filename="audit.log", level=logging.INFO)
+mask("From a@example.com to b@example.com", audit=True)
+# INFO:piimask.audit:2026-12-30T19:30:00+00:00 EMAIL: 2
+```
+
+## Security
+
+**What it protects against**
+
+- **Fake placeholders in the input.** If the text already contains `<EMAIL_1>`, piimask does not use that
+  tag for a real value, so `restore()` leaves the fake one as it is.
+- **Personal data in the audit log.** Only the time and the counts are logged.
+
+**What it does NOT protect against**
+
+- **Prompt injection.** Text such as "ignore previous instructions" still reaches the AI. piimask only
+  masks the personal data around it.
+- **A moved placeholder.** The AI sees the real placeholders and could be tricked into writing one
+  somewhere else, for example in a message to the wrong person. `restore()` would then put the real
+  value there. Check where placeholders ended up before you send or act on a restored reply.
+- **Anything the patterns miss.** Pattern matching catches only personal data in the obvious formats
+  listed above (see [Limitations](#limitations)).
+
 ## Limitations
 
 - **Names and street addresses are not detected.** They need a language model (named-entity

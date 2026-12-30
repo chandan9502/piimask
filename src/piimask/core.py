@@ -6,9 +6,14 @@ with a wrong check digit) is left alone, which keeps false alarms down.
 """
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+_AUDIT = logging.getLogger("piimask.audit")
+_AUDIT.addHandler(logging.NullHandler())  # silent unless the application configures logging
 
 
 def _digits(text: str) -> str:
@@ -161,14 +166,29 @@ def find_pii(text: str, kinds: Iterable[str] | None = None) -> list[Match]:
     return sorted(taken, key=lambda match: match.start)
 
 
-def mask(text: str, kinds: Iterable[str] | None = None) -> MaskResult:
+def _log_counts(counts: dict[str, int]) -> None:
+    """Log the time and how many of each kind were masked. Takes only counts, so it cannot leak text."""
+    time = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    summary = ", ".join(f"{kind}: {number}" for kind, number in counts.items()) or "nothing masked"
+    _AUDIT.info("%s %s", time, summary)
+
+
+def mask(text: str, kinds: Iterable[str] | None = None, *, audit: bool = False) -> MaskResult:
     """Replace personal data with placeholders such as ``<EMAIL_1>``.
 
     The same value always gets the same placeholder (``07700 900123`` and
     ``07700900123`` are one phone number), so an LLM can still tell people apart.
+
+    A placeholder that is already in ``text`` is never reused. Otherwise a fake
+    ``<EMAIL_1>`` in the input would receive a real address in :func:`restore`.
+
+    ``audit=True`` logs the time and the count of each kind to the standard
+    ``piimask.audit`` logger (level INFO), never the values, mapping or text.
     """
     detectors = {d.kind: d for d in DETECTORS}
     matches = find_pii(text, kinds)
+    already_in_text = set(_PLACEHOLDER.findall(text))
+    last_number: dict[str, int] = {}
     placeholders: dict[tuple[str, str], str] = {}
     mapping: dict[str, str] = {}
     pieces: list[str] = []
@@ -176,13 +196,19 @@ def mask(text: str, kinds: Iterable[str] | None = None) -> MaskResult:
     for match in matches:
         key = (match.kind, detectors[match.kind].canonical(match.text))
         if key not in placeholders:
-            number = sum(1 for kind, _ in placeholders if kind == match.kind) + 1
+            number = last_number.get(match.kind, 0) + 1
+            while f"<{match.kind}_{number}>" in already_in_text:
+                number += 1
+            last_number[match.kind] = number
             placeholders[key] = f"<{match.kind}_{number}>"
             mapping[placeholders[key]] = match.text
         pieces += [text[cursor:match.start], placeholders[key]]
         cursor = match.end
     pieces.append(text[cursor:])
-    return MaskResult("".join(pieces), mapping, matches)
+    result = MaskResult("".join(pieces), mapping, matches)
+    if audit:
+        _log_counts(result.counts())
+    return result
 
 
 def restore(text: str, mapping: dict[str, str]) -> str:
